@@ -4,7 +4,9 @@
 // Run with: npm test (builds src/ first, then node --test test/)
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CERT, NO_CERT_REASON, startConnectProxy, startTlsGateway } from "./_net-stubs.mjs";
@@ -106,24 +108,83 @@ test("3. NO_PROXY skips the proxy and still trusts caFile", NEEDS_CERT, async ()
   assert.equal(proxy.connects.length, connectsBefore);
 });
 
-test("4. a proxy that refuses (407) is reported and nothing else is tried", NEEDS_CERT, async () => {
-  const seenBefore = gw.seen.length;
+/** A loopback port with nothing listening on it. */
+async function closedPort() {
+  const srv = createServer();
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address();
+  await new Promise((r) => srv.close(r));
+  return port;
+}
+
+/** proxy.url with throwaway credentials in it. */
+const proxyWithAuth = () => proxy.url.replace("http://", "http://pxuser:pxsecret@");
+
+test("4. a proxy that refuses (407, 403) is tried once, then the request goes direct", NEEDS_CERT, async () => {
+  for (const status of [407, 403]) {
+    const connectsBefore = proxy.connects.length;
+    const seenBefore = gw.seen.length;
+    proxy.status = status;
+    try {
+      const res = await acpFetch(`${gw.base}/govern/tool-use`, makeInit(), {
+        env: {},
+        dir: netDir({ proxy: proxyWithAuth(), caFile: CERT }),
+      });
+      assert.equal(res.status, 200);
+      assert.equal((await res.json()).decision, "allow");
+    } finally {
+      proxy.status = 200;
+    }
+    assert.equal(proxy.connects.length - connectsBefore, 1);
+    assert.equal(gw.seen.length - seenBefore, 1);
+  }
+});
+
+test("4b. a refusal with no direct route names both hops, and no credentials", NEEDS_CERT, async () => {
+  const base = `https://localhost:${await closedPort()}`;
   proxy.status = 407;
   try {
     await assert.rejects(
-      acpFetch(`${gw.base}/govern/tool-use`, makeInit(), {
+      acpFetch(`${base}/govern/tool-use`, makeInit(), {
         env: {},
-        dir: netDir({ proxy: proxy.url, caFile: CERT }),
+        dir: netDir({ proxy: proxyWithAuth(), caFile: CERT }),
       }),
       (err) => {
-        assert.match(err.message, /proxy 127\.0\.0\.1:\d+ refused the connection \(HTTP 407\)/);
+        assert.ok(err instanceof AcpNetError);
+        assert.match(
+          err.message,
+          /^proxy 127\.0\.0\.1:\d+ refused the connection \(HTTP 407\); direct connection also failed \(secure connection to localhost failed \(ECONNREFUSED\)\)$/,
+        );
+        for (const s of ["pxuser", "pxsecret", "gsk_test", "Basic"]) assert.equal(err.message.includes(s), false, s);
         return true;
       },
     );
   } finally {
     proxy.status = 200;
   }
-  assert.equal(gw.seen.length, seenBefore);
+});
+
+test("4c. a refusal and no caFile: the bare fetch goes direct with the same url and init", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const sentinel = new Response("{}", { status: 200 });
+  globalThis.fetch = async (...args) => {
+    calls.push(args);
+    return sentinel;
+  };
+  proxy.status = 403;
+  try {
+    const url = "https://govern.example.invalid/govern/tool-use";
+    const init = makeInit();
+    const res = await acpFetch(url, init, { env: {}, dir: netDir({ proxy: proxy.url, caFile: null }) });
+    assert.equal(res, sentinel);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], url);
+    assert.equal(calls[0][1], init);
+  } finally {
+    proxy.status = 200;
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("5. a proxy that cannot be reached at all: the request goes direct", NEEDS_CERT, async () => {
@@ -273,6 +334,121 @@ test("12. errors from the bare fetch on the unconfigured path are passed on unto
       assert.equal(err instanceof AcpNetError, false);
       return true;
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+/** A FIFO in a fresh directory, or null where mkfifo is not available. */
+function makeFifo() {
+  if (process.platform === "win32") return null;
+  const p = join(mkdtempSync(join(tmpdir(), "acp-net-fifo-")), "ca.pem");
+  try {
+    execFileSync("mkfifo", [p], { stdio: "ignore" });
+    return p;
+  } catch {
+    return null;
+  }
+}
+const FIFO = makeFifo();
+const NEEDS_FIFO = { skip: !CERT ? NO_CERT_REASON : FIFO ? false : "mkfifo is not available" };
+
+const SELF_SIGNED = /secure connection to localhost failed \((DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\)/;
+
+test("13. a FIFO as caFile or NODE_EXTRA_CA_CERTS is skipped at once, never read", NEEDS_FIFO, async () => {
+  // caFile is a FIFO: no extra CA, so the self-signed gateway is refused, promptly.
+  let started = Date.now();
+  await assert.rejects(
+    acpFetch(`${gw.base}/govern/tool-use`, makeInit(), { env: {}, dir: netDir({ proxy: null, caFile: FIFO }) }),
+    (err) => {
+      assert.match(err.message, SELF_SIGNED);
+      return true;
+    },
+  );
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+
+  // NODE_EXTRA_CA_CERTS is a FIFO: skipped, and caFile is still trusted.
+  started = Date.now();
+  const res = await acpFetch(`${gw.base}/govern/tool-use`, makeInit(), {
+    env: { NODE_EXTRA_CA_CERTS: FIFO },
+    dir: netDir({ proxy: null, caFile: CERT }),
+  });
+  assert.equal(res.status, 200);
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
+
+test("14. an oversized caFile or a directory as caFile adds no CA and does not throw", NEEDS_CERT, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "acp-net-ca-"));
+  const big = join(dir, "big.pem");
+  writeFileSync(big, readFileSync(CERT, "utf8") + "\n".repeat(4 * 1024 * 1024 + 1));
+  const asDir = join(dir, "ca-dir");
+  mkdirSync(asDir);
+  for (const caFile of [big, asDir]) {
+    await assert.rejects(
+      acpFetch(`${gw.base}/govern/tool-use`, makeInit(), { env: {}, dir: netDir({ proxy: null, caFile }) }),
+      (err) => {
+        assert.ok(err instanceof AcpNetError);
+        assert.match(err.message, SELF_SIGNED);
+        return true;
+      },
+    );
+  }
+  // An oversized NODE_EXTRA_CA_CERTS is skipped the same way; caFile still works.
+  const res = await acpFetch(`${gw.base}/govern/tool-use`, makeInit(), {
+    env: { NODE_EXTRA_CA_CERTS: big },
+    dir: netDir({ proxy: null, caFile: CERT }),
+  });
+  assert.equal(res.status, 200);
+});
+
+test("15. an aborted signal rejects at once and opens no connection", NEEDS_CERT, async () => {
+  const connectsBefore = proxy.connects.length;
+  const seenBefore = gw.seen.length;
+  const opts = () => ({ env: {}, dir: netDir({ proxy: proxy.url, caFile: CERT }) });
+
+  // Already aborted before the call.
+  const pre = new AbortController();
+  pre.abort();
+  await assert.rejects(acpFetch(`${gw.base}/govern/tool-use`, { ...makeInit(), signal: pre.signal }, opts()), (err) => {
+    assert.equal(err.name, "AbortError");
+    return true;
+  });
+
+  // Aborted while the network modules load (right after the call returns).
+  const mid = new AbortController();
+  const pending = acpFetch(`${gw.base}/govern/tool-use`, { ...makeInit(), signal: mid.signal }, opts());
+  mid.abort();
+  await assert.rejects(pending, (err) => {
+    assert.equal(err.name, "AbortError");
+    return true;
+  });
+
+  assert.equal(proxy.connects.length, connectsBefore);
+  assert.equal(gw.seen.length, seenBefore);
+});
+
+test("16. an https:// proxy is ignored exactly as if no proxy were set", async () => {
+  const emptyDir = netDir();
+  const url = "https://govern.example.invalid/govern/tool-use";
+  assert.equal(resolveNetwork({ HTTPS_PROXY: "https://u:secret@proxy.corp:3128" }, emptyDir).proxy, null);
+  assert.equal(routeFor(url, resolveNetwork({ HTTPS_PROXY: "https://proxy.corp:3128" }, emptyDir)), null);
+  const fromFile = netDir({ proxy: "https://proxy.corp:3128", caFile: null });
+  assert.equal(routeFor(url, resolveNetwork({}, fromFile)), null);
+
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const sentinel = new Response("{}", { status: 200 });
+  globalThis.fetch = async (...args) => {
+    calls.push(args);
+    return sentinel;
+  };
+  try {
+    const init = makeInit();
+    const res = await acpFetch(url, init, { env: { HTTPS_PROXY: "https://proxy.corp:3128" }, dir: fromFile });
+    assert.equal(res, sentinel);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], url);
+    assert.equal(calls[0][1], init);
   } finally {
     globalThis.fetch = originalFetch;
   }

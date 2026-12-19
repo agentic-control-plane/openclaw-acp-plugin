@@ -130,8 +130,7 @@ export async function checkAcpGovernance(opts: {
   // unattended stays blocked), but the message names the cause and the fix.
   // `code: "workspace_deleted"`: the owner deleted the workspace on purpose —
   // say so once per session with how to remove ACP, then proceed silently
-  // (the lapse is still logged). (gatewaystack-connect#1693, ported from
-  // codex-acp-plugin / pi-acp-plugin.)
+  // (the lapse is still logged).
   function keyRejected(status: number, code: string | undefined): GovernResult {
     const deleted = code === "workspace_deleted";
     const fix = deleted ? WORKSPACE_DELETED_FIX : KEY_REJECTED_FIX;

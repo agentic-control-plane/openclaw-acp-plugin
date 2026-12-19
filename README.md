@@ -76,7 +76,7 @@ openclaw plugins uninstall @agenticcontrolplane/openclaw
 
 ## Proxies and company certificates
 
-If your network sends HTTPS through a proxy, ACP uses it. It reads `HTTPS_PROXY` (and `NO_PROXY`) first, then the proxy the installer saved in `~/.acp/network.json`. If your company inspects HTTPS with its own certificate, set `NODE_EXTRA_CA_CERTS` to that certificate file, or let the installer save it. With none of these set, nothing changes.
+If your network sends HTTPS through a proxy, ACP uses it. It reads `HTTPS_PROXY` (and `NO_PROXY`) first, then the proxy the installer saved in `~/.acp/network.json`. Only `http://` proxy addresses are supported; an `https://` proxy address is ignored, as if no proxy were set. If your company inspects HTTPS with its own certificate, set `NODE_EXTRA_CA_CERTS` to that certificate file, or let the installer save it. Node reads `NODE_EXTRA_CA_CERTS` itself when it starts; the hook reads that file itself only when the installer has also saved a certificate file in `~/.acp/network.json`, and then trusts both. If the proxy refuses the connection or cannot be reached, ACP tries once directly. With none of these set, nothing changes.
 
 ## Support
 

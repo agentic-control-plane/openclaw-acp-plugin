@@ -13,7 +13,7 @@
 // NODE_EXTRA_CA_CERTS is honoured by Node itself. When network.json names a
 // caFile, its certificates are trusted in addition to Node's roots (and the
 // NODE_EXTRA_CA_CERTS file, which Node drops once a custom list is passed).
-import { readFileSync, lstatSync } from "fs";
+import { readFileSync, lstatSync, statSync, openSync, fstatSync, closeSync, constants } from "fs";
 import { homedir } from "os";
 import { join, isAbsolute } from "path";
 import type { Duplex } from "stream";
@@ -47,10 +47,35 @@ type TlsModule = typeof import("node:tls");
 // may show it as it is. Errors from the platform fetch are never this type.
 export class AcpNetError extends Error {
   proxyUnreachable: boolean;
-  constructor(message: string, proxyUnreachable = false) {
+  proxyRefused: boolean;
+  constructor(message: string, proxyUnreachable = false, proxyRefused = false) {
     super(message);
     this.name = "AcpNetError";
     this.proxyUnreachable = proxyUnreachable;
+    this.proxyRefused = proxyRefused;
+  }
+}
+
+// A CA file larger than this is not read: a certificate bundle is far
+// smaller, and a synchronous read of a huge file would stall the hook.
+const NET_CA_MAX_BYTES = 4 * 1024 * 1024;
+
+// The file's text when it is a regular file of at most NET_CA_MAX_BYTES,
+// else null. Never opens a FIFO or device, so it never blocks, never throws.
+// The descriptor is opened non-blocking and checked with fstat, so the file
+// that was checked is the file that is read.
+function netReadCaFile(path: string): string | null {
+  let fd: number | null = null;
+  try {
+    if (!statSync(path).isFile()) return null;
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > NET_CA_MAX_BYTES) return null;
+    return readFileSync(fd, "utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) try { closeSync(fd); } catch { /* already closed */ }
   }
 }
 
@@ -167,7 +192,9 @@ async function netLoadCa(route: NetRoute): Promise<string[] | undefined> {
   const ca = [...tls.rootCertificates];
   for (const f of [route.extraCaFile, route.caFile]) {
     if (!f) continue;
-    try { ca.push(readFileSync(f, "utf8")); } catch { /* unreadable: keep the rest */ }
+    // Regular files of bundle size only; anything else adds nothing.
+    const text = netReadCaFile(f);
+    if (text !== null) ca.push(text);
   }
   return ca;
 }
@@ -196,7 +223,7 @@ function netProxyConnect(http: HttpModule, route: NetRoute, signal: AbortSignal 
     req.once("connect", (res, socket, head) => {
       if (res.statusCode < 200 || res.statusCode > 299) {
         socket.destroy();
-        finish(reject, new AcpNetError(`proxy ${route.proxy.label} refused the connection (HTTP ${res.statusCode})`));
+        finish(reject, new AcpNetError(`proxy ${route.proxy.label} refused the connection (HTTP ${res.statusCode})`, false, true));
         return;
       }
       if (head && head.length) socket.unshift(head);
@@ -305,15 +332,18 @@ export async function tunnelFetch(url: string, init: RequestInit = {}, route: Ne
   if (signal?.aborted) throw netAbortError();
   const [http, tls, net] = await Promise.all([import("node:http"), import("node:tls"), import("node:net")]);
   const ca = await netLoadCa(route);
+  // Aborted while the modules or the CA file loaded: no listener saw it.
+  if (signal?.aborted) throw netAbortError();
   let rawSocket: Duplex | null = null;
   let proxyNote = "";
   if (route.proxy) {
     try {
       rawSocket = await netProxyConnect(http, route, signal);
     } catch (err) {
-      // The proxy answered with a refusal, or the caller gave up: report that.
-      // The proxy could not be reached at all: go direct (off the office network).
-      if (!err?.proxyUnreachable) throw err;
+      // The caller gave up: report that. The proxy could not be reached (off
+      // the office network) or refused the tunnel (e.g. 407/403): go direct,
+      // once, on the same signal. If that fails too, the error names both.
+      if (!err?.proxyUnreachable && !err?.proxyRefused) throw err;
       proxyNote = err.message;
       if (!route.caFile) {
         try { return await fetch(url, init); }

@@ -2,8 +2,9 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { getApiBase, readToken } from "./credentials.js";
+import { AcpNetError, acpFetch } from "./net.js";
 
-export const PLUGIN_VERSION = "0.2.2";
+export const PLUGIN_VERSION = "0.3.0";
 
 export const KEY_REJECTED_FIX =
   "Fix: re-run the installer (curl -sf https://agenticcontrolplane.com/install.sh | bash) or create a key at https://cloud.agenticcontrolplane.com/settings/api-keys and save it: echo 'gsk_...' > ~/.acp/credentials";
@@ -163,7 +164,9 @@ export async function checkAcpGovernance(opts: {
   const timeout = setTimeout(() => controller.abort(), 4000);
 
   try {
-    const res = await fetch(`${getApiBase()}/govern/tool-use`, {
+    // Read the network configuration on each call (third argument), so a
+    // ~/.acp/network.json written later is picked up without a restart.
+    const res = await acpFetch(`${getApiBase()}/govern/tool-use`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -190,7 +193,7 @@ export async function checkAcpGovernance(opts: {
           : {}),
       }),
       signal: controller.signal,
-    });
+    }, { env: process.env, dir: join(homedir(), ".acp") });
 
     clearTimeout(timeout);
 
@@ -246,8 +249,14 @@ export async function checkAcpGovernance(opts: {
     }
   } catch (err) {
     clearTimeout(timeout);
+    // Tunnel errors (src/net.ts) name the failed hop and never carry
+    // credentials; anything else, the platform fetch included, stays generic.
     const detail =
-      err instanceof Error && err.name === "AbortError" ? "timed out after 4s" : "network error";
+      err instanceof Error && err.name === "AbortError"
+        ? "timed out after 4s"
+        : err instanceof AcpNetError
+          ? err.message
+          : "network error";
     return outage("acp-network-error", `ACP gateway unreachable (${detail})`);
   } finally {
     clearTimeout(timeout);

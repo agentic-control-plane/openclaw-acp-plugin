@@ -1,4 +1,4 @@
-// Verdict-handling conformance (#718 in gatewaystack-connect): only an
+// Verdict-handling conformance: only an
 // explicit "allow" proceeds. "ask" blocks (OpenClaw has no ask primitive —
 // matches the server's fail-closed step_up wire decision), "deny" blocks,
 // and UNKNOWN decision values block — a verdict this client doesn't

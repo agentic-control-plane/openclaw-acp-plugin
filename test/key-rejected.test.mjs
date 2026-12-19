@@ -1,6 +1,6 @@
 // A 401/403 from the gateway is a credential failure, not an outage, and a
 // 4xx with `code: "workspace_deleted"` says so once per session
-// (gatewaystack-connect#1693; mirrors codex-acp-plugin and pi-acp-plugin
+// (mirrors codex-acp-plugin and pi-acp-plugin
 // test/key-rejected). Drives the real registered before_tool_call handler.
 // Run with: npm test (builds src/ first, then node --test test/)
 import { test } from "node:test";

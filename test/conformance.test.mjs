@@ -29,7 +29,7 @@ import { dirname, join } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CORPUS_PATH = join(__dirname, "fixtures", "plugin-corpus.json");
-const PINNED_FINGERPRINT = "746552b7bead1e7a";
+const PINNED_FINGERPRINT = "aa186d3fb3e7d18c";
 const PLUGIN_ID = "openclaw-acp-plugin";
 
 // A hook name that behaves like an after-tool/post-tool hook, even one

@@ -10,7 +10,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CERT, NO_CERT_REASON, startConnectProxy, startTlsGateway } from "./_net-stubs.mjs";
+import { CERT, NO_CERT_REASON, startBlockedDirect, startConnectProxy, startTlsGateway } from "./_net-stubs.mjs";
 
 const { checkAcpGovernance } = await import("../dist/govern.js");
 
@@ -130,6 +130,74 @@ test("c2. a refusal with no direct route: the outage posture, never the key", NE
     assert.doesNotMatch(result.reason, /key|rejected/i);
     for (const s of ["pxuser", "pxsecret", "gsk_test", "Basic"]) assert.equal(result.reason.includes(s), false, s);
   }
+});
+
+test("c3. proxy refused, and ACP rejects the key on the direct attempt: the key-rejected outcome", NEEDS_CERT, async () => {
+  reply = () => ({ status: 401, json: { ok: false, reason: "unauthenticated" } });
+  proxy.status = 407;
+  let result;
+  try {
+    result = await govern({ proxy: proxy.url, caFile: CERT });
+  } finally {
+    proxy.status = 200;
+    reply = DEFAULT_REPLY;
+  }
+  assert.equal(result.allowed, false);
+  assert.equal(result.decision, "acp-key-rejected");
+  assert.match(result.reason, /Key rejected \(HTTP 401\)/);
+});
+
+for (const status of [401, 403]) {
+  test(`c4. proxy refused, and a ${status} block page on the direct attempt: the outage posture, not a rejected key`, NEEDS_CERT, async () => {
+    reply = () => ({ status, raw: "<html>Blocked by your network administrator</html>", type: "text/html" });
+    proxy.status = 407;
+    let result;
+    try {
+      result = await govern({ proxy: proxyWithAuth(), caFile: CERT });
+    } finally {
+      proxy.status = 200;
+      reply = DEFAULT_REPLY;
+    }
+    assert.equal(result.allowed, false);
+    assert.equal(result.decision, "acp-network-error");
+    assert.match(result.reason, /unreachable/);
+    assert.ok(result.reason.includes(`direct connection got HTTP ${status} that is not from ACP`), result.reason);
+    assert.doesNotMatch(result.reason, /Key rejected/);
+    for (const s of ["pxuser", "pxsecret", "gsk_test", "Basic"]) assert.equal(result.reason.includes(s), false, s);
+  });
+}
+
+test("c5. through a working proxy (the normal path), a 401 without ACP's body is still the key-rejected outcome, as before", NEEDS_CERT, async () => {
+  reply = () => ({ status: 401, raw: "", type: "text/plain" });
+  const connectsBefore = proxy.connects.length;
+  let result;
+  try {
+    result = await govern({ proxy: proxy.url, caFile: CERT });
+  } finally {
+    reply = DEFAULT_REPLY;
+  }
+  assert.equal(result.decision, "acp-key-rejected");
+  assert.match(result.reason, /Key rejected \(HTTP 401\)/);
+  assert.equal(proxy.connects.length - connectsBefore, 1, "the check went through the proxy");
+});
+
+test("c6. the governance call passes its 4 s timeout as the budget: a proxy answering after 1.5 s is used", { ...NEEDS_CERT, timeout: 20000 }, async () => {
+  const blocked = await startBlockedDirect();
+  const connectsBefore = proxy.connects.length;
+  proxy.delayMs = 1500;
+  proxy.upstreamPort = gw.port;
+  let result;
+  try {
+    result = await govern({ proxy: proxy.url, caFile: CERT }, `https://localhost:${blocked.port}`);
+  } finally {
+    proxy.delayMs = 0;
+    proxy.upstreamPort = null;
+    blocked.close();
+  }
+  assert.equal(result.allowed, true, result.reason);
+  assert.equal(result.decision, "allow");
+  assert.equal(proxy.connects.length - connectsBefore, 1);
+  assert.equal(blocked.connections, 0, "nothing went direct");
 });
 
 test("d. caFile only: allowed, and the proxy is not used", NEEDS_CERT, async () => {

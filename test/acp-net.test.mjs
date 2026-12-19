@@ -291,13 +291,15 @@ test("11. proxy unreachable and no caFile: the bare fetch goes direct with the s
     assert.equal(calls[0][0], url);
     assert.equal(calls[0][1], init);
 
-    // The direct attempt fails too: both hops are named, by code only.
+    // The direct attempt fails too: both hops are named, by code only. (The
+    // 2xx above came from the direct route, so this call skips the proxy;
+    // the failure ends the skip, and the calls below ask the proxy again.)
     fail = Object.assign(new TypeError("fetch failed: https://govern.example.invalid free text"), {
       cause: { code: "ENOTFOUND" },
     });
     await assert.rejects(acpFetch(url, makeInit(), { env: {}, dir }), (err) => {
       assert.ok(err instanceof AcpNetError);
-      assert.match(err.message, /^proxy 127\.0\.0\.1:1 unreachable \(\w+\); direct connection also failed \(ENOTFOUND\)$/);
+      assert.match(err.message, /^proxy 127\.0\.0\.1:1 failed recently and is skipped; direct connection also failed \(ENOTFOUND\)$/);
       assert.equal(err.message.includes("secret"), false);
       return true;
     });
@@ -306,7 +308,7 @@ test("11. proxy unreachable and no caFile: the bare fetch goes direct with the s
     fail = Object.assign(new Error("free text"), { cause: { code: "token secret leaked here" } });
     await assert.rejects(acpFetch(url, makeInit(), { env: {}, dir }), (err) => {
       assert.ok(err instanceof AcpNetError);
-      assert.match(err.message, /; direct connection also failed \(error\)$/);
+      assert.match(err.message, /^proxy 127\.0\.0\.1:1 unreachable \(\w+\); direct connection also failed \(error\)$/);
       assert.equal(err.message.includes("secret"), false);
       return true;
     });

@@ -4,7 +4,7 @@ import { join } from "path";
 import { getApiBase, readToken } from "./credentials.js";
 import { AcpNetError, acpFetch } from "./net.js";
 
-export const PLUGIN_VERSION = "0.3.0";
+export const PLUGIN_VERSION = "0.3.1";
 
 export const KEY_REJECTED_FIX =
   "Fix: re-run the installer (curl -sf https://agenticcontrolplane.com/install.sh | bash) or create a key at https://cloud.agenticcontrolplane.com/settings/api-keys and save it: echo 'gsk_...' > ~/.acp/credentials";
@@ -131,6 +131,9 @@ export async function checkAcpGovernance(opts: {
   // `code: "workspace_deleted"`: the owner deleted the workspace on purpose —
   // say so once per session with how to remove ACP, then proceed silently
   // (the lapse is still logged).
+  // One exception, decided in src/net.ts: on the direct attempt after a proxy
+  // failure, a 401/403 whose body is not ACP's (a firewall's block page)
+  // arrives as a tunnel error, so it reads as unreachable.
   function keyRejected(status: number, code: string | undefined): GovernResult {
     const deleted = code === "workspace_deleted";
     const fix = deleted ? WORKSPACE_DELETED_FIX : KEY_REJECTED_FIX;
@@ -159,8 +162,11 @@ export async function checkAcpGovernance(opts: {
     return outage("no-acp-credentials", "no ACP credentials found at ~/.acp/credentials");
   }
 
+  // One attempt, no retry: this abort timer is the whole budget, and it is
+  // passed to acpFetch so a proxy gets at most half of it to answer.
+  const budgetMs = 4000;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4000);
+  const timeout = setTimeout(() => controller.abort(), budgetMs);
 
   try {
     // Read the network configuration on each call (third argument), so a
@@ -192,7 +198,7 @@ export async function checkAcpGovernance(opts: {
           : {}),
       }),
       signal: controller.signal,
-    }, { env: process.env, dir: join(homedir(), ".acp") });
+    }, { env: process.env, dir: join(homedir(), ".acp"), budgetMs });
 
     clearTimeout(timeout);
 

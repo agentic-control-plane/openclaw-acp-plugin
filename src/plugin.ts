@@ -118,8 +118,7 @@ const APPROVAL_TIMEOUT_REASON =
 
 // The gateway prefixes `reason` this way when it has already opened its
 // own approval doc for this call (step_up creates one server-side and
-// notifies approvers independently of anything OpenClaw does). See #718
-// follow-up: there is no client-callable endpoint to resolve that doc from
+// notifies approvers independently of anything OpenClaw does). Note: there is no client-callable endpoint to resolve that doc from
 // here, so the two prompts stay separate — this is just making sure the
 // human sees that they're the same call.
 const ACP_APPROVAL_EXISTS_PREFIXES = ["approval-requested:", "approval-pending:"];

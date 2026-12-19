@@ -1,4 +1,4 @@
-// Black-box test for the #718 fail-posture bugs: an "ask" verdict must
+// Black-box test for the fail-posture bugs: an "ask" verdict must
 // never fall open, and every fail-open path must be loud (never silently
 // ungoverned). Drives the real registered before_tool_call handler — the
 // hook merge shape (block/blockReason, no non-blocking message field) is

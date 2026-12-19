@@ -1,6 +1,6 @@
 // ACP plugin conformance adapter for openclaw-acp-plugin.
-// Corpus: davidcrowe/gatewaystack-connect:conformance/plugin-corpus.json
-// Tracking: davidcrowe/gatewaystack-connect#1344
+// Corpus: test/fixtures/plugin-corpus.json, a vendored copy of ACP's shared
+// plugin conformance corpus.
 //
 // Both corpus capabilities ("notice" and "post-tool") are declared
 // "not-possible" for this plugin: OpenClaw's plugin API exposes only
@@ -43,8 +43,8 @@ function loadCorpus() {
     fingerprint,
     PINNED_FINGERPRINT,
     `vendored plugin-corpus.json at ${CORPUS_PATH} does not match the pinned fingerprint ` +
-      `(${PINNED_FINGERPRINT}) — got ${fingerprint}. Re-vendor a byte-identical copy from ` +
-      `davidcrowe/gatewaystack-connect:conformance/plugin-corpus.json and update the pin ` +
+      `(${PINNED_FINGERPRINT}) — got ${fingerprint}. Re-vendor a byte-identical copy of ` +
+      `the shared conformance corpus and update the pin ` +
       `together if the corpus changed intentionally.`
   );
   return JSON.parse(raw.toString("utf8"));

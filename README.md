@@ -33,7 +33,9 @@ OpenClaw shows an approval prompt for an `ask` only when all three are true: you
 
 In every other case the call is blocked, not asked. That includes scheduled turns (cron and heartbeat), memory turns, calls from named agents, and OpenClaw builds without approval prompts. The block message says why and includes ACP's text with its console link. Approve the call in the ACP console, then run it again.
 
-If ACP is unreachable, calls from the `main` agent proceed with an UNGOVERNED warning. Calls from named agents (the subagent tier) are blocked until ACP answers. If hooks are switched off, nothing is checked.
+If ACP is unreachable, calls from the `main` agent proceed with an UNGOVERNED warning. Calls from named agents (the subagent tier) are blocked until ACP answers. On a machine that has never had an answer from ACP, all calls proceed while ACP is unreachable, with a "not protected yet" notice (at most every 10 minutes), unless you chose to fail closed (`ACP_FAIL_MODE=closed`, or `closed` in `~/.acp/failmode`). If hooks are switched off, nothing is checked.
+
+"Never had an answer" means that `~/.acp/first-contact` does not exist. The plugin writes that file on the first answer. If it is deleted, the machine counts as never connected again once OpenClaw restarts. If named agents must never run unchecked, for example on a fleet, set `ACP_FAIL_MODE=closed` in the environment that starts OpenClaw, and do not let agents write to `~/.acp`.
 
 ## What you get
 

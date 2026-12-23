@@ -36,6 +36,8 @@ async function govern(network, base = gw?.base, agentTier = "background") {
   const saved = Object.fromEntries(MANAGED_ENV_KEYS.map((k) => [k, process.env[k]]));
   const home = mkdtempSync(join(tmpdir(), "acp-tunnel-home-"));
   mkdirSync(join(home, ".acp"), { recursive: true });
+  // A machine that has had an answer from ACP before: the ordinary outage posture.
+  writeFileSync(join(home, ".acp", "first-contact"), '{"at":"2026-01-01T00:00:00.000Z","client":"test/0"}\n');
   if (network !== undefined) writeFileSync(join(home, ".acp", "network.json"), JSON.stringify(network));
   for (const k of ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"]) delete process.env[k];
   process.env.HOME = home;

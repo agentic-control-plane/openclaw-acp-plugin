@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 const home = mkdtempSync(join(tmpdir(), "acp-openclaw-"));
 mkdirSync(join(home, ".acp"), { recursive: true });
 writeFileSync(join(home, ".acp", "credentials"), "test-token\n");
+writeFileSync(join(home, ".acp", "first-contact"), '{"at":"2026-01-01T00:00:00.000Z","client":"test/0"}\n');
 process.env.HOME = home;
 
 const { checkAcpGovernance } = await import("../dist/govern.js");

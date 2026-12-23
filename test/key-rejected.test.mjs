@@ -5,7 +5,7 @@
 // Run with: npm test (builds src/ first, then node --test test/)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,6 +66,13 @@ async function runHook(ctx, fetchImpl, home) {
 }
 
 const tmpHome = () => mkdtempSync(join(tmpdir(), "acp-keyrej-"));
+// A machine that has had an answer from ACP before.
+const connectedHome = () => {
+  const home = tmpHome();
+  mkdirSync(join(home, ".acp"), { recursive: true });
+  writeFileSync(join(home, ".acp", "first-contact"), '{"at":"2026-01-01T00:00:00.000Z","client":"test/0"}\n');
+  return home;
+};
 const DELETED = { error: "workspace deleted", code: "workspace_deleted" };
 
 test("interactive 401 proceeds with KEY REJECTED naming the key and the fix, and logs the lapse", async () => {
@@ -102,11 +109,11 @@ test("403 is treated like 401", async () => {
 });
 
 test("5xx keeps the outage posture", async () => {
-  const i = await runHook(interactive("s1"), fetchJson(503, { error: "down" }), tmpHome());
+  const i = await runHook(interactive("s1"), fetchJson(503, { error: "down" }), connectedHome());
   assert.equal(i.result.block, undefined);
   assert.match(i.stderr, /HTTP 503/);
   assert.doesNotMatch(i.stderr, /KEY REJECTED/);
-  const u = await runHook(background("s1"), fetchJson(503, { error: "down" }), tmpHome());
+  const u = await runHook(background("s1"), fetchJson(503, { error: "down" }), connectedHome());
   assert.equal(u.result.block, true);
   assert.match(u.result.blockReason, /HTTP 503/);
 });

@@ -1,10 +1,10 @@
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { getApiBase, readToken } from "./credentials.js";
 import { AcpNetError, acpFetch } from "./net.js";
 
-export const PLUGIN_VERSION = "0.3.1";
+export const PLUGIN_VERSION = "0.4.0";
 
 export const KEY_REJECTED_FIX =
   "Fix: re-run the installer (curl -sf https://agenticcontrolplane.com/install.sh | bash) or create a key at https://cloud.agenticcontrolplane.com/settings/api-keys and save it: echo 'gsk_...' > ~/.acp/credentials";
@@ -23,6 +23,110 @@ function lapseLine(fields: Record<string, unknown>): void {
   } catch {
     /* the lapse log is best-effort — never block a call on it */
   }
+}
+
+// Written once, the first time the policy check gets a real answer. Shared
+// with the other ACP harness plugins on this machine.
+const FIRST_CONTACT_FILE = "first-contact";
+const NOT_PROTECTED_NOTICE_MS = 10 * 60 * 1000;
+// Directories whose first contact this process has seen. OpenClaw keeps the
+// plugin loaded, so a verdict still counts here when the file could not be
+// written or was removed later.
+const contactedDirs = new Set<string>();
+
+/**
+ * True only when this process has had no verdict and <dir>/first-contact is
+ * cleanly absent. Any other error reads as "connected".
+ */
+export function neverConnected(dir: string): boolean {
+  if (contactedDirs.has(dir)) return false;
+  try {
+    lstatSync(join(dir, FIRST_CONTACT_FILE));
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === "ENOENT";
+  }
+}
+
+/** Called when the policy check returns a verdict. Writes once; never throws; never rewrites. */
+export function markFirstContact(dir: string, client: string): void {
+  contactedDirs.add(dir);
+  try {
+    lstatSync(join(dir, FIRST_CONTACT_FILE));
+    return;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") return;
+  }
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, FIRST_CONTACT_FILE),
+      `${JSON.stringify({ at: new Date().toISOString(), client })}\n`,
+      { flag: "wx" },
+    );
+  } catch {
+    /* already there, or not writable: never touch the call path */
+  }
+}
+
+/**
+ * True when the not-protected notice should be shown now: at most once per 10
+ * minutes per machine. Fails toward showing: an unwritable marker repeats the
+ * notice, it never hides it.
+ */
+export function claimNotProtectedNotice(dir: string, now = Date.now()): boolean {
+  const marker = join(dir, "notices", "not-protected");
+  try {
+    let last = 0;
+    try {
+      last = Date.parse(readFileSync(marker, "utf8").trim()) || 0;
+    } catch {
+      /* absent */
+    }
+    if (last <= now && now - last < NOT_PROTECTED_NOTICE_MS) return false;
+    mkdirSync(join(dir, "notices"), { recursive: true });
+    writeFileSync(marker, new Date(now).toISOString());
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+// The operator's explicit choice to fail closed: env first, then the file.
+// Used only to switch the never-connected rule off.
+function operatorFailClosed(dir: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = String(env.ACP_FAIL_MODE || "").trim().toLowerCase();
+  if (v === "open" || v === "closed") return v === "closed";
+  try {
+    return readFileSync(join(dir, "failmode"), "utf8").trim().toLowerCase() === "closed";
+  } catch {
+    return false;
+  }
+}
+
+export function notProtectedMessage(detail: string): string {
+  const cert = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|certificate/i.test(String(detail));
+  return (
+    `[ACP] This machine isn't protected yet: ACP has never been reached from here (${detail}). ` +
+    "This call ran without a policy check and was not recorded. " +
+    "Check that your network allows https://govern.agenticcontrolplane.com (a proxy or firewall may be blocking it), then re-run the installer. " +
+    (cert
+      ? "The certificate was not trusted, which usually means a company proxy inspects HTTPS: re-running the installer lets it pick up your company's certificate. "
+      : "") +
+    "Unchecked calls are listed in ~/.acp/lapse.log."
+  );
+}
+
+// Reason text for the not-protected notice: what failed, plus the system error
+// code when there is one. Tunnel errors (src/net.ts) name the failed hop and never carry
+// credentials; for anything else, the platform fetch included, only the code
+// is shown, never the error's free text.
+function failureDetail(err: unknown, timeoutText: string, fallback = "network error"): string {
+  const e = err as { name?: string; cause?: { code?: unknown } } | undefined;
+  if (e?.name === "AbortError" || e?.name === "TimeoutError") return timeoutText;
+  const msg = err instanceof AcpNetError ? err.message : fallback;
+  const code = e?.cause?.code;
+  return typeof code === "string" && /^[A-Z0-9_]+$/.test(code) && !msg.includes(code) ? `${msg}: ${code}` : msg;
 }
 
 /**
@@ -88,6 +192,13 @@ export type GovernResult = {
  * api) have nobody to notice a silent lapse, so they fail closed instead.
  * Every failure path is loud either way (`ungoverned: true` + a reason the
  * caller must surface) — fail-open is never fail-open-silent.
+ *
+ * A machine that has never had a verdict from ACP (no ~/.acp/first-contact)
+ * proceeds on every tier when ACP cannot be reached or answers with a 5xx,
+ * with a "not protected yet" notice at most every 10 minutes and a lapse.log
+ * line per call. Any other HTTP error keeps the posture above. The first
+ * verdict ends the never-connected state, and an operator's explicit
+ * fail-closed choice switches it off.
  */
 export async function checkAcpGovernance(opts: {
   toolName: string;
@@ -121,6 +232,28 @@ export async function checkAcpGovernance(opts: {
       reason: `${detail} — blocked (fail-closed for "${tier}" tier; unattended agents never run ungoverned).`,
       ungoverned: true,
     };
+  }
+
+  // The gateway could not be reached or answered with a 5xx, or the body of a
+  // 200 could not be read as an answer (a captive portal or proxy block page).
+  // Missing credentials, a rejected key and other 4xx answers never come here.
+  // `noticeDetail` is the text for the never-connected notice and its lapse
+  // line; the ordinary outage message uses `detail`.
+  function unreachable(code: string, detail: string, noticeDetail = detail): GovernResult {
+    const dir = join(homedir(), ".acp");
+    if (!operatorFailClosed(dir) && neverConnected(dir)) {
+      lapseLine({ kind: "UNGOVERNED", tool: opts.toolName, tier, detail: noticeDetail, posture: "never-connected" });
+      // plugin.ts adds its own "[ACP] " when it shows an ungoverned reason.
+      return claimNotProtectedNotice(dir)
+        ? {
+            allowed: true,
+            decision: "acp-never-connected",
+            reason: notProtectedMessage(noticeDetail).replace(/^\[ACP\] /, ""),
+            ungoverned: true,
+          }
+        : { allowed: true, decision: "acp-never-connected", reason: "not protected yet (notice already shown)" };
+    }
+    return outage(code, detail);
   }
 
   // A 401/403 is NOT the gateway being down — it is this machine's key being
@@ -214,13 +347,21 @@ export async function checkAcpGovernance(opts: {
     }
 
     if (!res.ok) {
-      return outage("acp-http-error", `ACP gateway returned HTTP ${res.status}`);
+      // Below 500 something answered and declined (429, 402 ...): that is not
+      // "never reached", so the ordinary posture applies.
+      const detail = `ACP gateway returned HTTP ${res.status}`;
+      return res.status >= 500 ? unreachable("acp-http-error", detail) : outage("acp-http-error", detail);
     }
 
     const data = (await res.json()) as {
       decision?: string;
       reason?: string;
     };
+
+    // Only a verdict this client acts on counts as an answer from ACP.
+    if (["allow", "deny", "ask", "step_up"].includes(data.decision)) {
+      markFirstContact(join(homedir(), ".acp"), `openclaw-acp-plugin/${PLUGIN_VERSION}`);
+    }
 
     switch (data.decision) {
       case "allow":
@@ -262,7 +403,11 @@ export async function checkAcpGovernance(opts: {
         : err instanceof AcpNetError
           ? err.message
           : "network error";
-    return outage("acp-network-error", `ACP gateway unreachable (${detail})`);
+    return unreachable(
+      "acp-network-error",
+      `ACP gateway unreachable (${detail})`,
+      `ACP gateway unreachable (${failureDetail(err, "timed out after 4s")})`,
+    );
   } finally {
     clearTimeout(timeout);
   }

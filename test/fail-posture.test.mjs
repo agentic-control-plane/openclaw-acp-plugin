@@ -6,7 +6,7 @@
 // Run with: npm test (builds src/ first, then node --test test/)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -115,7 +115,12 @@ async function runHook(ctx, fetchImpl, env = {}, approvalSupport = undefined) {
   }
 }
 
-const TOKEN_ENV = { ACP_BEARER_TOKEN: "test-token" };
+// A machine that has had an answer from ACP before: the posture under test.
+const connectedHome = mkdtempSync(join(tmpdir(), "acp-posture-"));
+mkdirSync(join(connectedHome, ".acp"), { recursive: true });
+writeFileSync(join(connectedHome, ".acp", "first-contact"), '{"at":"2026-01-01T00:00:00.000Z","client":"test/0"}\n');
+
+const TOKEN_ENV = { ACP_BEARER_TOKEN: "test-token", HOME: connectedHome };
 
 // This test's own model of the host's before_tool_call consumption. Block
 // is checked before requireApproval, so the two are mutually exclusive in

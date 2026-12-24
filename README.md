@@ -2,6 +2,8 @@
 
 Checks every OpenClaw tool call against your Agentic Control Plane rules before it runs, and logs it. That covers `read`, `write`, `exec`, `web_search` and all custom tools. Calls are logged to your ACP workspace, and the plugin needs a workspace key.
 
+**Connected workspace required.** The shared installer skips OpenClaw in `--local` mode. If you already have the plugin, [verify a call](#verify-your-first-call) before reinstalling.
+
 ## One-command install
 
 ```bash
@@ -17,6 +19,10 @@ openclaw plugins install @agenticcontrolplane/openclaw
 ```
 
 The main installer (`curl -sf https://agenticcontrolplane.com/install.sh | bash`) also installs this plugin when it finds `openclaw` on your machine.
+
+## Verify your first call
+
+Ask OpenClaw to use `read` on a non-sensitive project file. In [Activity → Calls](https://cloud.agenticcontrolplane.com/activity), look for the new call and its policy decision in the workspace you connected. If the file was read but no decision appears, check that the plugin is enabled and has its workspace key.
 
 ## How it works
 

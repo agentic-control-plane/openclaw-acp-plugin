@@ -27,6 +27,8 @@ interface OpenClawPluginApi {
     handler: (event: any, ctx: any) => any,
     opts?: { priority?: number; name?: string; description?: string }
   ): void;
+  // The running host's version. (`api.version` is this plugin's own.)
+  runtime?: { version?: unknown };
 }
 
 // openclaw's own PluginApprovalResolutions enum (src/plugins/types.ts).
@@ -72,11 +74,12 @@ try {
 // requireApproval, or one sent both fields on the same handler return,
 // silently takes the plain block path and never opens an approval prompt.
 // There's no capability flag on the hook API to test for this directly, so
-// probe for the resolution enum that same runtime build exports alongside
-// requireApproval support (openclaw/plugin-sdk/plugin-runtime). If that
-// shape isn't there, we've never verified this host drives the approval
-// flow, and fall back to the one primitive guaranteed to be honored
-// everywhere: a hard block.
+// probe for the resolution enum that older builds export alongside
+// requireApproval support (openclaw/plugin-sdk/plugin-runtime). Newer
+// builds (seen on 2026.12.19) dropped that export but kept the feature, so
+// without it the host's own version decides. If neither signal is there,
+// we've never verified this host drives the approval flow, and fall back to
+// the one primitive guaranteed to be honored everywhere: a hard block.
 function isApprovalResolutionMap(value: unknown): value is Record<string, string> {
   const r = value as Record<string, unknown> | null | undefined;
   return Boolean(
@@ -89,17 +92,38 @@ function isApprovalResolutionMap(value: unknown): value is Record<string, string
   );
 }
 
+// The peer floor, the oldest version verified to act on requireApproval.
+const APPROVAL_MIN_VERSION = "2026.4.5";
+
+// A pre-release of the floor itself does not count; anything that is not a
+// plain x.y.z version (e.g. "unknown") never does.
+function isApprovalCapableVersion(version: unknown): boolean {
+  if (typeof version !== "string") return false;
+  if (version === APPROVAL_MIN_VERSION) return true;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/.exec(version);
+  if (!match) return false;
+  const floor = APPROVAL_MIN_VERSION.split(".").map(Number);
+  const parts = match.slice(1, 4).map(Number);
+  const i = parts.findIndex((part, idx) => part !== floor[idx]);
+  return i !== -1 && parts[i] > floor[i];
+}
+
 // Test-only escape hatch: lets the test suite exercise both branches
 // without a real openclaw install in node_modules. Production code never
 // sets this, so hostSupportsRequireApproval() always takes the real probe
 // below.
 export const __testing = { approvalSupportOverride: undefined as boolean | undefined };
 
-function hostSupportsRequireApproval(): boolean {
+function hostSupportsRequireApproval(api: OpenClawPluginApi): boolean {
   if (__testing.approvalSupportOverride !== undefined) return __testing.approvalSupportOverride;
   try {
     const mod = require("openclaw/plugin-sdk/plugin-runtime");
-    return isApprovalResolutionMap(mod?.PluginApprovalResolutions);
+    if (isApprovalResolutionMap(mod?.PluginApprovalResolutions)) return true;
+  } catch {
+    // not resolvable from here: the host version below decides
+  }
+  try {
+    return isApprovalCapableVersion(api.runtime?.version);
   } catch {
     return false;
   }
@@ -224,7 +248,7 @@ export default definePluginEntry({
         let probeError: unknown = undefined;
         let probeFailed = false;
         try {
-          hostSupports = hostSupportsRequireApproval() === true;
+          hostSupports = hostSupportsRequireApproval(api) === true;
         } catch (err) {
           // a probe that throws is not a claim of attendance
           probeFailed = true;
